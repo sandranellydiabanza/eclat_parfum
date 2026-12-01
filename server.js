@@ -10,46 +10,102 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // =====================================================
-// 1. CONNEXION À MYSQL
+// 1. CONFIGURATION DE LA CONNEXION MYSQL
 // =====================================================
 
+// En production, Enzonic fournit une URL de connexion
+// à enregistrer dans EthioDeploy sous DATABASE_URL.
+//
+// En local, le fichier .env peut continuer à utiliser
+// DB_HOST, DB_USER, DB_PASSWORD, DB_NAME et DB_PORT.
 
-const db = mysql.createPool({
-    host: process.env.DB_HOST || "localhost",
-    user: process.env.DB_USER || "root",
-    password: process.env.DB_PASSWORD || "",
-    database: process.env.DB_NAME || process.env.NOM_DB || "eclat_parfums_db",
-    port: Number(process.env.DB_PORT) || 3306,
+function getDatabaseConfig() {
+    if (process.env.DATABASE_URL) {
+        const databaseUrl = new URL(process.env.DATABASE_URL);
 
-    // Connexion sécurisée exigée par Enzonic
-    ssl: {},
+        if (databaseUrl.protocol !== "mysql:") {
+            throw new Error(
+                "DATABASE_URL doit commencer par mysql://"
+            );
+        }
 
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0
-});
+        return {
+            host: databaseUrl.hostname,
+            port: Number(databaseUrl.port) || 3306,
+            user: decodeURIComponent(databaseUrl.username),
+            password: decodeURIComponent(databaseUrl.password),
+            database: decodeURIComponent(
+                databaseUrl.pathname.replace(/^\/+/, "")
+            ),
 
+            // TLS obligatoire chez Enzonic
+            ssl: {},
+
+            waitForConnections: true,
+            connectionLimit: 10,
+            queueLimit: 0
+        };
+    }
+
+    // Configuration de la base de données locale
+    const config = {
+        host: process.env.DB_HOST || "localhost",
+        port: Number(process.env.DB_PORT) || 3306,
+        user: process.env.DB_USER || "root",
+        password: process.env.DB_PASSWORD || "",
+        database:
+            process.env.DB_NAME ||
+            process.env.NOM_DB ||
+            "eclat_parfums_db",
+
+        waitForConnections: true,
+        connectionLimit: 10,
+        queueLimit: 0
+    };
+
+    // Activer TLS localement uniquement si nécessaire
+    if (process.env.DB_SSL === "true") {
+        config.ssl = {};
+    }
+
+    return config;
+}
+
+let db;
+
+try {
+    db = mysql.createPool(getDatabaseConfig());
+} catch (error) {
+    console.error(
+        "Configuration MySQL invalide :",
+        error.message
+    );
+    process.exit(1);
+}
 
 // =====================================================
 // 2. CATALOGUE DES PRODUITS
 // =====================================================
 
 // Les prix sont définis côté serveur.
-// Le navigateur ne peut donc pas imposer son propre prix.
+// Le navigateur ne peut pas imposer ses propres prix.
 
 const PRODUCTS = {
     "1": {
         name: "Miss Dior Eau de Parfum",
         price: 95000
     },
+
     "2": {
         name: "N°5 Eau de Parfum",
         price: 110000
     },
+
     "3": {
         name: "Libre Eau de Parfum",
         price: 105000
     },
+
     "4": {
         name: "Sì Eau de Parfum",
         price: 98000
@@ -111,14 +167,32 @@ app.use(
 app.use(express.static(path.join(__dirname, "public")));
 
 // =====================================================
-// 5. VÉRIFICATION DU SERVEUR
+// 5. VÉRIFICATION DU SERVEUR ET DE LA BASE
 // =====================================================
 
-app.get("/api/status", (req, res) => {
-    res.json({
-        message: "Serveur Éclat Parfums opérationnel",
-        status: "OK"
-    });
+app.get("/api/status", async (req, res) => {
+    try {
+        await db.query("SELECT 1");
+
+        res.json({
+            message: "Serveur Éclat Parfums opérationnel",
+            database: "connectée",
+            status: "OK"
+        });
+
+    } catch (error) {
+        console.error(
+            "Vérification MySQL échouée :",
+            error.message
+        );
+
+        res.status(503).json({
+            message:
+                "Le serveur fonctionne, mais la base de données est indisponible.",
+            database: "indisponible",
+            status: "ERROR"
+        });
+    }
 });
 
 // =====================================================
@@ -150,7 +224,8 @@ app.post("/api/events", async (req, res) => {
         ) {
             return res.status(400).json({
                 success: false,
-                message: "Veuillez saisir un nom de démonstration valide."
+                message:
+                    "Veuillez saisir un nom de démonstration valide."
             });
         }
 
@@ -160,11 +235,14 @@ app.post("/api/events", async (req, res) => {
 
         if (
             typeof participantCode !== "string" ||
-            !/^[A-Za-z0-9_-]{1,50}$/.test(participantCode.trim())
+            !/^[A-Za-z0-9_-]{1,50}$/.test(
+                participantCode.trim()
+            )
         ) {
             return res.status(400).json({
                 success: false,
-                message: "Veuillez saisir un code participant valide."
+                message:
+                    "Veuillez saisir un code participant valide."
             });
         }
 
@@ -175,11 +253,14 @@ app.post("/api/events", async (req, res) => {
         if (
             typeof testEmail !== "string" ||
             testEmail.trim().length > 150 ||
-            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail.trim())
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
+                testEmail.trim()
+            )
         ) {
             return res.status(400).json({
                 success: false,
-                message: "Veuillez saisir une adresse e-mail de test valide."
+                message:
+                    "Veuillez saisir une adresse e-mail de test valide."
             });
         }
 
@@ -194,7 +275,8 @@ app.post("/api/events", async (req, res) => {
         ) {
             return res.status(400).json({
                 success: false,
-                message: "Votre panier est vide ou contient trop d'articles."
+                message:
+                    "Votre panier est vide ou contient trop d'articles."
             });
         }
 
@@ -208,18 +290,23 @@ app.post("/api/events", async (req, res) => {
             if (
                 !item ||
                 typeof item.productId !== "string" ||
-                !Object.prototype.hasOwnProperty.call(PRODUCTS, item.productId)
+                !Object.prototype.hasOwnProperty.call(
+                    PRODUCTS,
+                    item.productId
+                )
             ) {
                 return res.status(400).json({
                     success: false,
-                    message: "Un produit du panier est invalide."
+                    message:
+                        "Un produit du panier est invalide."
                 });
             }
 
             if (usedProductIds.has(item.productId)) {
                 return res.status(400).json({
                     success: false,
-                    message: "Un produit est présent plusieurs fois dans le panier."
+                    message:
+                        "Un produit est présent plusieurs fois dans le panier."
                 });
             }
 
@@ -232,14 +319,16 @@ app.post("/api/events", async (req, res) => {
             ) {
                 return res.status(400).json({
                     success: false,
-                    message: "Une quantité de produit est invalide."
+                    message:
+                        "Une quantité de produit est invalide."
                 });
             }
 
             // Récupération du produit depuis le catalogue serveur
             const product = PRODUCTS[item.productId];
 
-            const sousTotal = product.price * item.quantity;
+            const sousTotal =
+                product.price * item.quantity;
 
             montantTotal += sousTotal;
 
@@ -253,10 +342,14 @@ app.post("/api/events", async (req, res) => {
         }
 
         // Vérification du montant total
-        if (!Number.isSafeInteger(montantTotal) || montantTotal <= 0) {
+        if (
+            !Number.isSafeInteger(montantTotal) ||
+            montantTotal <= 0
+        ) {
             return res.status(400).json({
                 success: false,
-                message: "Le montant de la commande est invalide."
+                message:
+                    "Le montant total de la commande est invalide."
             });
         }
 
@@ -298,8 +391,10 @@ app.post("/api/events", async (req, res) => {
 
             // Vérifier la correspondance des informations
             if (
-                participant.nom_prenom.trim().toLowerCase() !== nom.toLowerCase() ||
-                participant.email.trim().toLowerCase() !== email
+                participant.nom_prenom.trim().toLowerCase()
+                    !== nom.toLowerCase() ||
+                participant.email.trim().toLowerCase()
+                    !== email
             ) {
 
                 await connection.rollback();
@@ -307,7 +402,8 @@ app.post("/api/events", async (req, res) => {
 
                 return res.status(409).json({
                     success: false,
-                    message: "Ce code participant est déjà associé à un autre profil."
+                    message:
+                        "Ce code participant est déjà associé à un autre profil."
                 });
             }
 
@@ -319,12 +415,13 @@ app.post("/api/events", async (req, res) => {
             // 6.8 ENREGISTREMENT DU NOUVEAU PARTICIPANT
             // -------------------------------------------------
 
-            const [participantResult] = await connection.execute(
-                `INSERT INTO participants
-                 (nom_prenom, code_participant, email)
-                 VALUES (?, ?, ?)`,
-                [nom, code, email]
-            );
+            const [participantResult] =
+                await connection.execute(
+                    `INSERT INTO participants
+                     (nom_prenom, code_participant, email)
+                     VALUES (?, ?, ?)`,
+                    [nom, code, email]
+                );
 
             participantId = participantResult.insertId;
         }
@@ -372,7 +469,6 @@ app.post("/api/events", async (req, res) => {
                     item.subtotal
                 ]
             );
-
         }
 
         // -------------------------------------------------
@@ -395,6 +491,7 @@ app.post("/api/events", async (req, res) => {
         // -------------------------------------------------
 
         await connection.commit();
+
         transactionStarted = false;
 
         // -------------------------------------------------
@@ -402,17 +499,24 @@ app.post("/api/events", async (req, res) => {
         // -------------------------------------------------
 
         return res.status(201).json({
+
             success: true,
-            message: "Votre commande de démonstration a bien été enregistrée.",
+
+            message:
+                "Votre commande de démonstration a bien été enregistrée.",
 
             commande: {
                 id: commandeId,
                 montantTotal: montantTotal,
+
                 nombreArticles: validatedItems.reduce(
-                    (total, item) => total + item.quantity,
+                    (total, item) =>
+                        total + item.quantity,
                     0
                 ),
+
                 statut: "ENREGISTREE",
+
                 produits: validatedItems
             }
         });
@@ -424,13 +528,14 @@ app.post("/api/events", async (req, res) => {
 
             try {
                 await connection.rollback();
+
             } catch (rollbackError) {
+
                 console.error(
                     "Erreur lors de l'annulation :",
                     rollbackError.message
                 );
             }
-
         }
 
         console.error(
@@ -440,7 +545,8 @@ app.post("/api/events", async (req, res) => {
 
         return res.status(500).json({
             success: false,
-            message: "Une erreur est survenue lors de l'enregistrement de votre commande."
+            message:
+                "Une erreur est survenue lors de l'enregistrement de votre commande."
         });
 
     } finally {
@@ -448,9 +554,7 @@ app.post("/api/events", async (req, res) => {
         if (connection) {
             connection.release();
         }
-
     }
-
 });
 
 // =====================================================
@@ -476,7 +580,7 @@ app.listen(PORT, async () => {
     console.log("       ÉCLAT PARFUMS");
     console.log("-----------------------------------");
 
-    console.log(`Serveur lancé sur http://localhost:${PORT}`);
+    console.log(`Serveur lancé sur le port ${PORT}`);
 
     console.log("Images Unsplash autorisées.");
     console.log("Images Armani Beauty autorisées.");
@@ -486,6 +590,8 @@ app.listen(PORT, async () => {
     try {
 
         const connection = await db.getConnection();
+
+        await connection.query("SELECT 1");
 
         console.log("Connexion MySQL réussie.");
 
@@ -497,7 +603,6 @@ app.listen(PORT, async () => {
             "Erreur de connexion MySQL :",
             error.message
         );
-
     }
 
 });
